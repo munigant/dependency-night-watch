@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { npmCommand, runChecked, runRaw } from "./commands.js";
+import { CommandError, npmCommand, runChecked, runRaw } from "./commands.js";
 import type { AppConfig, ProgressState, UpdateJob } from "./types.js";
 import type { StepJournal } from "./steps.js";
 import type { OmegaRuntime } from "./types.js";
@@ -69,6 +69,12 @@ function tirionEnvironment(): NodeJS.ProcessEnv {
   return safeChildEnvironment();
 }
 
+async function retryLater(job: UpdateJob, state: ProgressState, journal: StepJournal, stage: string, error: unknown): Promise<void> {
+  job.status = "retry_later";
+  job.error = error instanceof Error ? error.message : String(error);
+  await journal.record(state, "fixer.job.retry_later", { jobId: job.id, packageName: job.packageName, stage, reason: job.error });
+}
+
 async function skip(job: UpdateJob, state: ProgressState, journal: StepJournal, runtime: OmegaRuntime): Promise<void> {
   job.status = "skipped";
   job.error ??= job.testFailures.at(-1) ?? "Tests did not pass within the configured retry limit.";
@@ -103,7 +109,7 @@ export async function fixJob(
     job.status = "updated";
     return;
   }
-  while (job.attempts <= config.maxTestRetries) {
+  while (job.testFailures.length <= config.maxTestRetries) {
     if (job.phase === "applying" && declaredTarget(config.targetPath, job.packageName, job.latest)) {
       job.phase = "applied";
       await journal.record(state, "fixer.update.recovered", { jobId: job.id, packageName: job.packageName });
@@ -122,12 +128,9 @@ export async function fixJob(
         delete job.error;
         await journal.record(state, "fixer.tirion.completed", { jobId: job.id, attempt: job.attempts });
       } catch (error) {
-        job.error = error instanceof Error ? error.message : String(error);
-        job.phase = "tests_failed";
-        job.testFailures.push(`Tirion attempt ${job.attempts}: ${job.error}`);
-        await journal.record(state, "fixer.tirion.failed", { jobId: job.id, attempt: job.attempts, reason: job.error });
-        if (job.attempts > config.maxTestRetries) break;
-        continue;
+        job.phase = "branch_ready";
+        await retryLater(job, state, journal, "tirion", error);
+        return;
       }
     }
 
@@ -135,18 +138,30 @@ export async function fixJob(
     await journal.record(state, "fixer.tests.started", { jobId: job.id, attempt: job.attempts });
     try {
       await runChecked(npmCommand(), ["ci"], { cwd: config.targetPath, env: safeChildEnvironment(), timeoutMs: config.testTimeoutMs });
+    } catch (error) {
+      job.phase = "applied";
+      await retryLater(job, state, journal, "npm ci", error);
+      return;
+    }
+    try {
       await runChecked(npmCommand(), ["test"], { cwd: config.targetPath, env: safeChildEnvironment(), timeoutMs: config.testTimeoutMs });
       job.phase = "tests_passed";
       job.status = "updated";
+      delete job.error;
       await journal.record(state, "fixer.tests.passed", { jobId: job.id, packageName: job.packageName });
       return;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      if (!(error instanceof CommandError)) {
+        job.phase = "applied";
+        await retryLater(job, state, journal, "npm test launch", error);
+        return;
+      }
+      const message = error.message;
       job.testFailures.push(`Attempt ${job.attempts}: ${message}`);
       job.error = message;
       job.phase = "tests_failed";
       await journal.record(state, "fixer.tests.failed", { jobId: job.id, attempt: job.attempts, reason: message });
-      if (job.attempts > config.maxTestRetries) break;
+      if (job.testFailures.length > config.maxTestRetries) break;
     }
   }
   await skip(job, state, journal, runtime);

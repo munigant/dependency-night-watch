@@ -1,5 +1,5 @@
 export type Risk = "patch" | "minor" | "major";
-export type JobStatus = "queued" | "working" | "updated" | "skipped" | "pr_open";
+export type JobStatus = "queued" | "working" | "retry_later" | "updated" | "skipped" | "pr_open";
 export type JobPhase =
   | "queued"
   | "branching"

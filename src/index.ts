@@ -7,7 +7,7 @@ import { StepJournal } from "./steps.js";
 import type { AppConfig, ProgressState, UpdateJob } from "./types.js";
 
 function pendingJobs(state: ProgressState): UpdateJob[] {
-  return state.jobs.filter((job) => job.status === "queued" || job.status === "working" || job.status === "updated");
+  return state.jobs.filter((job) => job.status === "queued" || job.status === "retry_later" || job.status === "working" || job.status === "updated");
 }
 
 async function runCycle(
@@ -34,10 +34,12 @@ async function runCycle(
     try {
       await fixJob(config, state, job, journal, runtime);
       if (job.status === "updated") await reportJob(config, state, job, journal);
+      if (job.status === "retry_later") failed = true;
     } catch (error) {
       failed = true;
+      job.status = "retry_later";
       job.error = error instanceof Error ? error.message : String(error);
-      await journal.record(state, "team.job.failed", { jobId: job.id, packageName: job.packageName, phase: job.phase, reason: job.error });
+      await journal.record(state, "team.job.retry_later", { jobId: job.id, packageName: job.packageName, phase: job.phase, reason: job.error });
     }
     if (index < jobs.length - 1 && config.waitBetweenJobsMs > 0) {
       await journal.record(state, "cycle.job_wait", { delayMs: config.waitBetweenJobsMs });

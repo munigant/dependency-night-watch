@@ -11,6 +11,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/src/index.js",
     "dev": "npm run build && node dist/src/index.js",
+    "reset-state": "npm run build && node dist/src/reset-state.js",
     "test": "npm run build && node --test dist/tests/*.test.js"
   },
   "dependencies": {

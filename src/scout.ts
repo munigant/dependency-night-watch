@@ -109,5 +109,5 @@ export async function scout(
     added: added.length,
     riskOrder: discovered.map((job) => `${job.risk}:${job.packageName}`)
   });
-  return state.jobs.filter((job) => job.status === "queued" || job.status === "working" || job.status === "updated");
+  return state.jobs.filter((job) => job.status === "queued" || job.status === "retry_later" || job.status === "working" || job.status === "updated");
 }
