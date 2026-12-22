@@ -5,7 +5,8 @@ A TypeScript/Node.js Omega team that checks one configured npm repository, appli
 ## Requirements
 
 - Node.js 22.18 or later and npm.
-- Git and GitHub CLI (`gh`) installed and available on `PATH`. HTTPS clones use the supplied token via the GitHub CLI credential helper; SSH URLs require a working SSH key/agent.
+- Git installed and available on `PATH`.
+- The configured GitHub token must be able to clone/read the target, push branches, and create pull requests. GitHub REST API calls and HTTPS Git authentication use that token; the token is not passed to Tirion or target npm lifecycle scripts.
 - Tirion CLI (`tirion`) installed and available on `PATH`; it must accept `tirion --prompt "..."`.
 - A GitHub token with repository contents/write and pull-request permissions.
 - A checked-out copy or clone of this project.

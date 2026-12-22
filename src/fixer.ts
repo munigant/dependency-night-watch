@@ -55,11 +55,18 @@ function promptFor(job: UpdateJob, targetPath: string, previousFailure?: string)
   ].filter(Boolean).join("\n");
 }
 
-function tirionEnvironment(): NodeJS.ProcessEnv {
+function safeChildEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   delete env.GITHUB_TOKEN;
   delete env.GH_TOKEN;
+  for (const key of Object.keys(env)) {
+    if (/^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/.test(key)) delete env[key];
+  }
   return env;
+}
+
+function tirionEnvironment(): NodeJS.ProcessEnv {
+  return safeChildEnvironment();
 }
 
 async function skip(job: UpdateJob, state: ProgressState, journal: StepJournal, runtime: OmegaRuntime): Promise<void> {
@@ -107,7 +114,10 @@ export async function fixJob(
       await journal.record(state, "fixer.tirion.started", { jobId: job.id, packageName: job.packageName, attempt: job.attempts });
       try {
         const prompt = promptFor(job, config.targetPath, job.testFailures.at(-1) ?? job.error);
-        await runChecked("tirion", ["--prompt", prompt], { cwd: config.targetPath, env: tirionEnvironment(), timeoutMs: 30 * 60_000 });
+        const executable = process.platform === "win32" ? "tirion.exe" : "tirion";
+        const args = ["--prompt", prompt];
+        await journal.record(state, "fixer.tirion.invocation", { jobId: job.id, executable, args, shell: false });
+        await runChecked(executable, args, { cwd: config.targetPath, env: tirionEnvironment(), timeoutMs: 30 * 60_000, shell: false });
         job.phase = "applied";
         delete job.error;
         await journal.record(state, "fixer.tirion.completed", { jobId: job.id, attempt: job.attempts });
@@ -124,8 +134,8 @@ export async function fixJob(
     job.phase = "testing";
     await journal.record(state, "fixer.tests.started", { jobId: job.id, attempt: job.attempts });
     try {
-      await runChecked(npmCommand(), ["ci"], { cwd: config.targetPath, timeoutMs: config.testTimeoutMs });
-      await runChecked(npmCommand(), ["test"], { cwd: config.targetPath, timeoutMs: config.testTimeoutMs });
+      await runChecked(npmCommand(), ["ci"], { cwd: config.targetPath, env: safeChildEnvironment(), timeoutMs: config.testTimeoutMs });
+      await runChecked(npmCommand(), ["test"], { cwd: config.targetPath, env: safeChildEnvironment(), timeoutMs: config.testTimeoutMs });
       job.phase = "tests_passed";
       job.status = "updated";
       await journal.record(state, "fixer.tests.passed", { jobId: job.id, packageName: job.packageName });

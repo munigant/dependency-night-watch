@@ -18,13 +18,14 @@ export class CommandError extends Error {
 export function runRaw(
   command: string,
   args: string[],
-  options: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }
+  options: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; shell?: boolean }
 ): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
+    const environment = options.env ?? process.env;
     const child = spawn(command, args, {
       cwd: options.cwd,
-      env: options.env ?? process.env,
-      shell: process.platform === "win32",
+      env: command === "git" ? gitEnvironment(environment) : environment,
+      shell: options.shell ?? (process.platform === "win32"),
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"]
     });
@@ -52,7 +53,7 @@ export function runRaw(
 export async function runChecked(
   command: string,
   args: string[],
-  options: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }
+  options: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; shell?: boolean }
 ): Promise<CommandResult> {
   const result = await runRaw(command, args, options);
   if (result.code !== 0) throw new CommandError(command, result);
@@ -61,8 +62,16 @@ export async function runChecked(
 
 export const npmCommand = (): string => process.platform === "win32" ? "npm.cmd" : "npm";
 
-export function ghEnvironment(config: AppConfig): NodeJS.ProcessEnv {
-  return { ...process.env, GH_TOKEN: config.githubToken, GITHUB_TOKEN: config.githubToken };
+export function gitEnvironment(environment: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const token = environment.GITHUB_TOKEN ?? environment.GH_TOKEN;
+  if (!token) return { ...environment };
+  const authorization = Buffer.from(`x-access-token:${token}`).toString("base64");
+  return {
+    ...environment,
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${authorization}`
+  };
 }
 
 export async function withGitHubRateLimitRetry<T>(
@@ -75,7 +84,7 @@ export async function withGitHubRateLimitRetry<T>(
       return await operation();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const limited = /rate.?limit|secondary rate|abuse detection|HTTP 429|HTTP 403/i.test(message);
+      const limited = /rate.?limit|secondary rate|abuse detection|HTTP 429/i.test(message);
       if (!limited || attempt >= maxRetries) throw error;
       const delayMs = Math.min(1_000 * (2 ** attempt), 60_000);
       await onWait(attempt + 1, delayMs);

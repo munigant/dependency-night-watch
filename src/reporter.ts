@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ghEnvironment, runChecked, runRaw, withGitHubRateLimitRetry } from "./commands.js";
+import { runChecked, runRaw, withGitHubRateLimitRetry } from "./commands.js";
 import { timestampWithOffset, type StepJournal } from "./steps.js";
 import type { AppConfig, ProgressState, UpdateJob } from "./types.js";
 
@@ -23,17 +23,44 @@ async function withRateLimit<T>(
   });
 }
 
+async function githubRequest<T>(
+  config: AppConfig,
+  state: ProgressState,
+  journal: StepJournal,
+  label: string,
+  path: string,
+  method: "GET" | "POST" = "GET",
+  body?: Record<string, string>
+): Promise<T> {
+  return withRateLimit(config, state, journal, label, async () => {
+    const response = await fetch(`https://api.github.com/repos/${config.targetRepoSlug}${path}`, {
+      method,
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${config.githubToken}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+        ...(body ? { "Content-Type": "application/json" } : {})
+      },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    });
+    const responseBody = await response.text();
+    const rateLimited = response.status === 429 ||
+      (response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || /rate limit|abuse detection/i.test(responseBody)));
+    if (!response.ok) {
+      const kind = rateLimited ? "rate limit" : "request";
+      throw new Error(`GitHub API ${kind} HTTP ${response.status}: ${responseBody}`);
+    }
+    return (responseBody ? JSON.parse(responseBody) : undefined) as T;
+  });
+}
+
 async function openPullRequest(config: AppConfig, job: UpdateJob, state: ProgressState, journal: StepJournal): Promise<string> {
-  const env = ghEnvironment(config);
-  const list = async (): Promise<Array<{ url: string; number: number; title: string }>> => {
-    const result = await withRateLimit(config, state, journal, "pr-list", () => runChecked("gh", [
-      "pr", "list", "--repo", config.targetRepoSlug, "--head", job.branch,
-      "--state", "open", "--json", "url,number,title"
-    ], { cwd: config.targetPath, env }));
-    return JSON.parse(result.stdout) as Array<{ url: string; number: number; title: string }>;
-  };
-  const existing = (await list())[0];
-  if (existing) return existing.url;
+  const [owner] = config.targetRepoSlug.split("/");
+  const query = new URLSearchParams({ state: "open", head: `${owner}:${job.branch}`, per_page: "100" });
+  const existing = await githubRequest<Array<{ html_url: string }>>(
+    config, state, journal, "pr-list", `/pulls?${query.toString()}`
+  );
+  if (existing[0]?.html_url) return existing[0].html_url;
 
   const base = await resolvedBase(config);
   const title = `chore(deps): update ${job.packageName} to ${job.latest}`;
@@ -47,11 +74,10 @@ async function openPullRequest(config: AppConfig, job: UpdateJob, state: Progres
     "",
     "This pull request was opened by dependency-night-watch for human review. It will not be merged automatically."
   ].join("\n");
-  const created = await withRateLimit(config, state, journal, "pr-create", () => runChecked("gh", [
-    "pr", "create", "--repo", config.targetRepoSlug, "--base", base,
-    "--head", job.branch, "--title", title, "--body", body
-  ], { cwd: config.targetPath, env }));
-  return created.stdout.trim();
+  const created = await githubRequest<{ html_url: string }>(
+    config, state, journal, "pr-create", "/pulls", "POST", { title, head: job.branch, base, body }
+  );
+  return created.html_url;
 }
 
 async function commitAndPush(

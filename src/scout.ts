@@ -51,14 +51,10 @@ function normalizedRemote(url: string): string {
 
 export async function ensureTargetClone(config: AppConfig): Promise<void> {
   const gitEnv: NodeJS.ProcessEnv = { ...process.env, GH_TOKEN: config.githubToken, GITHUB_TOKEN: config.githubToken };
-  const usesHttps = /^https:\/\//i.test(config.targetRepoUrl);
   if (!existsSync(config.targetPath)) {
     mkdirSync(dirname(config.targetPath), { recursive: true });
-    const helper = "credential.https://github.com.helper=!gh auth git-credential";
-    const args = usesHttps
-      ? ["-c", helper, "clone", "--", config.targetRepoUrl, config.targetPath]
-      : ["clone", "--", config.targetRepoUrl, config.targetPath];
-    await runChecked("git", args, { cwd: config.projectRoot, env: gitEnv });
+    const cloneUrl = `https://github.com/${config.targetRepoSlug}.git`;
+    await runChecked("git", ["clone", "--", cloneUrl, config.targetPath], { cwd: config.projectRoot, env: gitEnv });
   }
   const gitDir = await runRaw("git", ["rev-parse", "--git-dir"], { cwd: config.targetPath });
   if (gitDir.code !== 0) throw new Error(`TARGET_REPO_PATH exists but is not a Git repository: ${config.targetPath}`);
@@ -66,11 +62,9 @@ export async function ensureTargetClone(config: AppConfig): Promise<void> {
   if (normalizedRemote(origin.stdout) !== normalizedRemote(config.targetRepoUrl)) {
     throw new Error("The target clone's origin does not match TARGET_REPO_URL; refusing to operate on it.");
   }
-  if (usesHttps) {
-    await runChecked("git", ["config", "--local", "credential.https://github.com.helper", "!gh auth git-credential"], {
-      cwd: config.targetPath,
-      env: gitEnv
-    });
+  const authenticatedUrl = `https://github.com/${config.targetRepoSlug}.git`;
+  if (normalizedRemote(origin.stdout) !== normalizedRemote(authenticatedUrl)) {
+    await runChecked("git", ["remote", "set-url", "origin", authenticatedUrl], { cwd: config.targetPath, env: gitEnv });
   }
 }
 
