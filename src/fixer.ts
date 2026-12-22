@@ -5,7 +5,7 @@ import type { AppConfig, ProgressState, UpdateJob } from "./types.js";
 import type { StepJournal } from "./steps.js";
 import type { OmegaRuntime } from "./types.js";
 
-function declaredTarget(repoPath: string, packageName: string, target: string): boolean {
+export function declaredTarget(repoPath: string, packageName: string, target: string): boolean {
   const path = join(repoPath, "package.json");
   if (!existsSync(path)) return false;
   const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, Record<string, string>>;
@@ -48,8 +48,9 @@ async function ensureBranch(config: AppConfig, job: UpdateJob): Promise<void> {
 
 function promptFor(job: UpdateJob, targetPath: string, previousFailure?: string): string {
   return [
-    `In ${targetPath}, update only ${job.packageName} from ${job.current} to ${job.latest}.`,
-    `This is a ${job.risk} update. Use the repository's package manager/lockfile conventions (npm install ${job.packageName}@${job.latest}), and fix any breakage caused by this update.`,
+    `In ${targetPath}, change the declared ${job.packageName} dependency from ${job.wanted} (installed version reported as ${job.current}) to ${job.latest}.`,
+    `This is a ${job.risk} update. Use the repository's package manager and lockfile conventions (npm install ${job.packageName}@${job.latest}), and fix any breakage caused by this update.`,
+    `Before finishing, verify package.json declares ${job.packageName} at ${job.latest} and the lockfile is updated. Do not report success if those files still declare another version.`,
     previousFailure ? `The prior attempt failed: ${previousFailure}. Diagnose and fix that failure before returning.` : "",
     "Keep changes scoped to this dependency and necessary fixes. Do not create, push, or merge a pull request; do not enable auto-merge. The orchestrator runs the tests and handles review-only PR creation."
   ].filter(Boolean).join("\n");
@@ -105,6 +106,10 @@ export async function fixJob(
     await ensureBranch(config, job);
   }
 
+  if (job.phase === "tests_passed" && !declaredTarget(config.targetPath, job.packageName, job.latest)) {
+    job.phase = "branch_ready";
+    await journal.record(state, "fixer.update.recovery_required", { jobId: job.id, packageName: job.packageName, expected: job.latest });
+  }
   if (job.phase === "tests_passed" || ["committing", "committed", "pushing", "pushed", "opening_pr", "pr_open"].includes(job.phase)) {
     job.status = "updated";
     return;
@@ -124,6 +129,11 @@ export async function fixJob(
         const args = ["--prompt", prompt];
         await journal.record(state, "fixer.tirion.invocation", { jobId: job.id, executable, args, shell: false });
         await runChecked(executable, args, { cwd: config.targetPath, env: tirionEnvironment(), timeoutMs: 30 * 60_000, shell: false });
+        if (!declaredTarget(config.targetPath, job.packageName, job.latest)) {
+          job.phase = "branch_ready";
+          await retryLater(job, state, journal, "tirion verification", new Error(`Tirion completed without setting ${job.packageName} to ${job.latest} in package.json`));
+          return;
+        }
         job.phase = "applied";
         delete job.error;
         await journal.record(state, "fixer.tirion.completed", { jobId: job.id, attempt: job.attempts });
