@@ -1,7 +1,7 @@
 import { loadConfig } from "./config.js";
 import { fixJob } from "./fixer.js";
 import { startOmegaRuntime } from "./omega-runtime.js";
-import { reportJob, writeMorningReport } from "./reporter.js";
+import { reportJobs, writeMorningReport } from "./reporter.js";
 import { scout } from "./scout.js";
 import { StepJournal } from "./steps.js";
 import type { AppConfig, ProgressState, UpdateJob } from "./types.js";
@@ -33,7 +33,6 @@ async function runCycle(
     if (!job) continue;
     try {
       await fixJob(config, state, job, journal, runtime);
-      if (job.status === "updated") await reportJob(config, state, job, journal);
       if (job.status === "retry_later") failed = true;
     } catch (error) {
       failed = true;
@@ -44,6 +43,26 @@ async function runCycle(
     if (index < jobs.length - 1 && config.waitBetweenJobsMs > 0) {
       await journal.record(state, "cycle.job_wait", { delayMs: config.waitBetweenJobsMs });
       await new Promise((resolve) => setTimeout(resolve, config.waitBetweenJobsMs));
+    }
+  }
+
+  const batchBranch = jobs[0]?.branch;
+  if (batchBranch && jobs.every((job) => job.branch === batchBranch)) {
+    const batchJobs = state.jobs.filter((job) => job.branch === batchBranch && job.status !== "pr_open");
+    const readyJobs = batchJobs.filter((job) => job.status === "updated");
+    const batchReady = batchJobs.length > 0 && batchJobs.every((job) => job.status === "updated");
+    if (batchReady && readyJobs.length > 0) {
+      try {
+        await reportJobs(config, state, readyJobs, journal);
+      } catch (error) {
+        failed = true;
+        const reason = error instanceof Error ? error.message : String(error);
+        for (const job of readyJobs) {
+          job.status = "retry_later";
+          job.error = reason;
+        }
+        await journal.record(state, "team.batch.retry_later", { branch: batchBranch, jobIds: readyJobs.map((job) => job.id), reason });
+      }
     }
   }
 

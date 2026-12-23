@@ -87,6 +87,21 @@ export function createUpdateJob(update: RankedUpdate): UpdateJob {
   };
 }
 
+export function assignBatchBranch(jobs: UpdateJob[]): string | undefined {
+  if (jobs.length === 0) return undefined;
+  const branchCounts = new Map<string, number>();
+  for (const job of jobs) branchCounts.set(job.branch, (branchCounts.get(job.branch) ?? 0) + 1);
+  const sharedBranch = [...branchCounts.entries()]
+    .filter(([, count]) => count > 1)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0];
+  const branch = sharedBranch ?? (branchCounts.size === 1
+    ? jobs[0]?.branch
+    : `chore/dependency-night-watch/batch-${createHash("sha1").update(jobs.map((job) => job.id).sort().join("\n")).digest("hex").slice(0, 8)}`);
+  if (!branch) return undefined;
+  for (const job of jobs) job.branch = branch;
+  return branch;
+}
+
 export async function scout(
   config: AppConfig,
   state: ProgressState,
@@ -104,10 +119,14 @@ export async function scout(
   const known = new Set(state.jobs.map((job) => job.id));
   const added = discovered.filter((job) => !known.has(job.id));
   state.jobs.push(...added);
+  const activeJobs = state.jobs.filter((job) => job.status === "queued" || job.status === "retry_later" || job.status === "working" || job.status === "updated");
+  const batchBranch = assignBatchBranch(activeJobs);
   await journal.record(state, "scout.queue.saved", {
     discovered: discovered.length,
     added: added.length,
+    batchBranch,
+    batchSize: activeJobs.length,
     riskOrder: discovered.map((job) => `${job.risk}:${job.packageName}`)
   });
-  return state.jobs.filter((job) => job.status === "queued" || job.status === "retry_later" || job.status === "working" || job.status === "updated");
+  return activeJobs;
 }

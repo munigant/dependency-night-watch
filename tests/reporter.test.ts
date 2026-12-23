@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { writeMorningReport } from "../src/reporter.js";
+import { batchPullRequestTitle, writeMorningReport } from "../src/reporter.js";
 import type { ProgressState, UpdateJob } from "../src/types.js";
 
 const updated: UpdateJob = {
@@ -29,6 +29,11 @@ const skipped: UpdateJob = {
   testFailures: ["npm test failed"],
   error: "npm test failed"
 };
+
+test("batch pull request title represents several updates as one PR", () => {
+  const second = { ...updated, id: "react-a1234567", packageName: "react", latest: "19.0.0" };
+  assert.equal(batchPullRequestTitle([updated, second]), "chore(deps): update 2 dependencies");
+});
 
 test("morning report honestly lists successful PRs, failed packages, and human approval", () => {
   const root = mkdtempSync(join(tmpdir(), "dependency-night-watch-report-"));

@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import type { AppConfig } from "./types.js";
 
 export interface CommandResult {
@@ -62,12 +64,28 @@ export async function runChecked(
 
 export const npmCommand = (): string => process.platform === "win32" ? "npm.cmd" : "npm";
 
+function gitOnPath(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (process.platform !== "win32") return { ...environment };
+  const pathKey = Object.keys(environment).find((key) => key.toLowerCase() === "path") ?? "Path";
+  const currentPath = environment[pathKey] ?? "";
+  const currentEntries = currentPath.split(delimiter).filter(Boolean);
+  const candidates = [
+    join(environment.ProgramFiles ?? "C:\\Program Files", "Git", "cmd"),
+    join(environment["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Git", "cmd")
+  ];
+  const installed = [...new Set(candidates)].filter((directory) => existsSync(join(directory, "git.exe")));
+  const additions = installed.filter((directory) => !currentEntries.some((entry) => entry.toLowerCase() === directory.toLowerCase()));
+  if (additions.length === 0) return { ...environment };
+  return { ...environment, [pathKey]: [...additions, ...currentEntries].join(delimiter) };
+}
+
 export function gitEnvironment(environment: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const token = environment.GITHUB_TOKEN ?? environment.GH_TOKEN;
-  if (!token) return { ...environment };
+  const withGit = gitOnPath(environment);
+  if (!token) return withGit;
   const authorization = Buffer.from(`x-access-token:${token}`).toString("base64");
   return {
-    ...environment,
+    ...withGit,
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
     GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${authorization}`

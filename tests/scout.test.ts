@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classifyRisk, createUpdateJob, parseAndRankOutdated } from "../src/scout.js";
+import { assignBatchBranch, classifyRisk, createUpdateJob, parseAndRankOutdated } from "../src/scout.js";
 import { repositorySlug } from "../src/config.js";
 
 const sample = JSON.stringify({
@@ -32,6 +32,18 @@ test("job identity and branch are stable for an update", () => {
   assert.equal(first.id, again.id);
   assert.equal(first.branch, again.branch);
   assert.match(first.branch, /^chore\/dependency-night-watch\//);
+});
+
+test("assigns pending dependency jobs to one stable batch branch", () => {
+  const jobs = parseAndRankOutdated(sample).map(createUpdateJob);
+  const firstBranch = assignBatchBranch(jobs);
+  assert.ok(firstBranch);
+  assert.ok(jobs.every((job) => job.branch === firstBranch));
+
+  const later = createUpdateJob({ packageName: "later", current: "1.0.0", wanted: "1.0.1", latest: "2.0.0", risk: "major" });
+  const nextBranch = assignBatchBranch([...jobs, later]);
+  assert.equal(nextBranch, firstBranch);
+  assert.ok([...jobs, later].every((job) => job.branch === firstBranch));
 });
 
 test("accepts HTTPS and SSH GitHub clone URLs only", () => {

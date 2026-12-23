@@ -7,7 +7,7 @@ import type { AppConfig, OmegaRuntime, UpdateJob } from "./types.js";
 
 export const ROLE_DESCRIPTIONS = {
   scout: "Inspect npm outdated results, rank risk patch before minor before major, and queue stable update jobs.",
-  fixer: "Apply one dependency update on its isolated branch, repair breakage, and trust the target repository test result.",
+  fixer: "Apply dependency updates on the shared batch branch, repair breakage, and trust the target repository test result.",
   reporter: "Report only verified outcomes, open review-only pull requests for passing work, and never merge."
 } as const;
 

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CommandError, npmCommand, runChecked, runRaw } from "./commands.js";
+import { CommandError, gitEnvironment, npmCommand, runChecked, runRaw } from "./commands.js";
 import type { AppConfig, ProgressState, UpdateJob } from "./types.js";
 import type { StepJournal } from "./steps.js";
 import type { OmegaRuntime } from "./types.js";
@@ -49,7 +49,7 @@ async function ensureBranch(config: AppConfig, job: UpdateJob): Promise<void> {
 function promptFor(job: UpdateJob, targetPath: string, previousFailure?: string): string {
   return [
     `In ${targetPath}, change the declared ${job.packageName} dependency from ${job.wanted} (installed version reported as ${job.current}) to ${job.latest}.`,
-    `This is a ${job.risk} update. Use the repository's package manager and lockfile conventions (npm install ${job.packageName}@${job.latest}), and fix any breakage caused by this update.`,
+    `This is a ${job.risk} update. Use the repository's package manager and lockfile conventions (npm install ${job.packageName}@${job.latest} --registry=https://registry.npmjs.org), and fix any breakage caused by this update.`,
     `Before finishing, verify package.json declares ${job.packageName} at ${job.latest} and the lockfile is updated. Do not report success if those files still declare another version.`,
     previousFailure ? `The prior attempt failed: ${previousFailure}. Diagnose and fix that failure before returning.` : "",
     "Keep changes scoped to this dependency and necessary fixes. Do not create, push, or merge a pull request; do not enable auto-merge. The orchestrator runs the tests and handles review-only PR creation."
@@ -67,7 +67,11 @@ function safeChildEnvironment(): NodeJS.ProcessEnv {
 }
 
 function tirionEnvironment(): NodeJS.ProcessEnv {
-  return safeChildEnvironment();
+  return gitEnvironment(safeChildEnvironment());
+}
+
+export function tirionArguments(prompt: string): string[] {
+  return ["--access", "workspace", "--allow-network=registry.npmjs.org", "--prompt", prompt];
 }
 
 async function retryLater(job: UpdateJob, state: ProgressState, journal: StepJournal, stage: string, error: unknown): Promise<void> {
@@ -126,8 +130,8 @@ export async function fixJob(
       try {
         const prompt = promptFor(job, config.targetPath, job.testFailures.at(-1) ?? job.error);
         const executable = process.platform === "win32" ? "tirion.exe" : "tirion";
-        const args = ["--prompt", prompt];
-        await journal.record(state, "fixer.tirion.invocation", { jobId: job.id, executable, args, shell: false });
+        const args = tirionArguments(prompt);
+        await journal.record(state, "fixer.tirion.invocation", { jobId: job.id, executable, args, access: "workspace", networkHost: "registry.npmjs.org", shell: false });
         await runChecked(executable, args, { cwd: config.targetPath, env: tirionEnvironment(), timeoutMs: 30 * 60_000, shell: false });
         if (!declaredTarget(config.targetPath, job.packageName, job.latest)) {
           job.phase = "branch_ready";

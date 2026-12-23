@@ -54,98 +54,119 @@ async function githubRequest<T>(
   });
 }
 
-async function openPullRequest(config: AppConfig, job: UpdateJob, state: ProgressState, journal: StepJournal): Promise<string> {
+export function batchPullRequestTitle(jobs: UpdateJob[]): string {
+  const primary = jobs[0];
+  if (!primary) throw new Error("Cannot build a pull request for an empty dependency batch");
+  return jobs.length === 1
+    ? `chore(deps): update ${primary.packageName} to ${primary.latest}`
+    : `chore(deps): update ${jobs.length} dependencies`;
+}
+
+async function openPullRequest(config: AppConfig, jobs: UpdateJob[], state: ProgressState, journal: StepJournal): Promise<string> {
+  const primary = jobs[0];
+  if (!primary) throw new Error("Cannot open a pull request for an empty dependency batch");
   const [owner] = config.targetRepoSlug.split("/");
-  const query = new URLSearchParams({ state: "open", head: `${owner}:${job.branch}`, per_page: "100" });
+  const query = new URLSearchParams({ state: "open", head: `${owner}:${primary.branch}`, per_page: "100" });
   const existing = await githubRequest<Array<{ html_url: string }>>(
     config, state, journal, "pr-list", `/pulls?${query.toString()}`
   );
   if (existing[0]?.html_url) return existing[0].html_url;
 
   const base = await resolvedBase(config);
-  const title = `chore(deps): update ${job.packageName} to ${job.latest}`;
+  const title = batchPullRequestTitle(jobs);
   const body = [
-    `## Dependency update`,
-    `- Package: \`${job.packageName}\``,
-    `- From: \`${job.current}\``,
-    `- To: \`${job.latest}\``,
-    `- Risk: **${job.risk}**`,
-    `- Validation: \`npm ci\` and \`npm test\` passed on this branch.`,
+    "## Dependency updates",
+    ...jobs.map((job) => `- **${job.packageName}**: \`${job.current}\` → \`${job.latest}\` (${job.risk})`),
+    "",
+    "- Validation: `npm ci` and `npm test` passed for the complete batch.",
     "",
     "This pull request was opened by dependency-night-watch for human review. It will not be merged automatically."
   ].join("\n");
   const created = await githubRequest<{ html_url: string }>(
-    config, state, journal, "pr-create", "/pulls", "POST", { title, head: job.branch, base, body }
+    config, state, journal, "pr-create", "/pulls", "POST", { title, head: primary.branch, base, body }
   );
   return created.html_url;
 }
 
 async function commitAndPush(
   config: AppConfig,
-  job: UpdateJob,
+  jobs: UpdateJob[],
   state: ProgressState,
   journal: StepJournal
 ): Promise<void> {
+  const primary = jobs[0];
+  if (!primary) throw new Error("Cannot commit an empty dependency batch");
+  if (jobs.some((job) => job.branch !== primary.branch)) throw new Error("Dependency batch jobs must share one branch");
+  const jobIds = jobs.map((job) => job.id);
+  const packages = jobs.map((job) => job.packageName);
   const base = await resolvedBase(config);
   await runChecked("git", ["fetch", "origin", base], { cwd: config.targetPath });
   const status = await runChecked("git", ["status", "--porcelain"], { cwd: config.targetPath });
   const commits = await runChecked("git", ["rev-list", "--count", `origin/${base}..HEAD`], { cwd: config.targetPath });
   if (status.stdout.trim()) {
-    job.phase = "committing";
-    await journal.record(state, "reporter.commit.started", { jobId: job.id, branch: job.branch });
+    for (const job of jobs) job.phase = "committing";
+    await journal.record(state, "reporter.commit.started", { jobIds, packages, branch: primary.branch });
     await runChecked("git", ["add", "-A"], { cwd: config.targetPath });
     const staged = await runChecked("git", ["diff", "--cached", "--quiet"], { cwd: config.targetPath }).catch(async (error: unknown) => {
       if (error instanceof Error && /exited 1/.test(error.message)) return { stdout: "changes", stderr: "", code: 1 };
       throw error;
     });
-    if (staged.code === 0) throw new Error(`No changes to commit for ${job.packageName}@${job.latest}`);
-    await runChecked("git", ["commit", "-m", `chore(deps): update ${job.packageName} to ${job.latest}`], { cwd: config.targetPath });
-    job.phase = "committed";
-    await journal.record(state, "reporter.commit.completed", { jobId: job.id });
+    if (staged.code === 0) throw new Error(`No changes to commit for dependency batch: ${packages.join(", ")}`);
+    await runChecked("git", ["commit", "-m", `chore(deps): update ${jobs.length} dependencies`], { cwd: config.targetPath });
+    for (const job of jobs) job.phase = "committed";
+    await journal.record(state, "reporter.commit.completed", { jobIds, packages, branch: primary.branch });
   } else if (Number(commits.stdout.trim()) > 0) {
-    job.phase = "committed";
-    await journal.record(state, "reporter.commit.recovered", { jobId: job.id });
+    for (const job of jobs) job.phase = "committed";
+    await journal.record(state, "reporter.commit.recovered", { jobIds, packages, branch: primary.branch });
   } else {
-    throw new Error(`No update changes are available to commit for ${job.packageName}@${job.latest}`);
+    throw new Error(`No update changes are available to commit for dependency batch: ${packages.join(", ")}`);
   }
 
   const localHead = (await runChecked("git", ["rev-parse", "HEAD"], { cwd: config.targetPath })).stdout.trim();
-  const remote = await runRaw("git", ["ls-remote", "--heads", "origin", job.branch], { cwd: config.targetPath });
+  const remote = await runRaw("git", ["ls-remote", "--heads", "origin", primary.branch], { cwd: config.targetPath });
   const remoteHead = remote.code === 0 ? remote.stdout.trim().split(/\s+/)[0] : undefined;
   if (remoteHead !== localHead) {
-    job.phase = "pushing";
-    await journal.record(state, "reporter.push.started", { jobId: job.id, branch: job.branch });
-    await runChecked("git", ["push", "--set-upstream", "origin", job.branch], { cwd: config.targetPath });
+    for (const job of jobs) job.phase = "pushing";
+    await journal.record(state, "reporter.push.started", { jobIds, packages, branch: primary.branch });
+    await runChecked("git", ["push", "--set-upstream", "origin", primary.branch], { cwd: config.targetPath });
   }
-  job.phase = "pushed";
-  await journal.record(state, "reporter.push.completed", { jobId: job.id, branch: job.branch });
+  for (const job of jobs) job.phase = "pushed";
+  await journal.record(state, "reporter.push.completed", { jobIds, packages, branch: primary.branch });
 }
 
-export async function reportJob(
+export async function reportJobs(
   config: AppConfig,
   state: ProgressState,
-  job: UpdateJob,
+  jobs: UpdateJob[],
   journal: StepJournal
 ): Promise<void> {
-  if (job.status === "pr_open" || job.status === "skipped") return;
-  if (job.phase !== "tests_passed" && job.phase !== "committing" && job.phase !== "committed" && job.phase !== "pushing" && job.phase !== "pushed" && job.phase !== "opening_pr") {
-    throw new Error(`Refusing to open a PR for ${job.packageName}: passing tests are not checkpointed.`);
-  }
-  const existingPhase = job.phase;
+  if (jobs.length === 0) return;
+  const primary = jobs[0];
+  if (!primary) return;
+  if (jobs.some((job) => job.branch !== primary.branch)) throw new Error("Cannot report dependency jobs from different branches together");
+  const reportablePhases = new Set(["tests_passed", "committing", "committed", "pushing", "pushed", "opening_pr", "pr_open"]);
+  const invalid = jobs.find((job) => !reportablePhases.has(job.phase));
+  if (invalid) throw new Error(`Refusing to open a PR for ${invalid.packageName}: passing tests are not checkpointed.`);
+  const jobIds = jobs.map((job) => job.id);
+  const packages = jobs.map((job) => job.packageName);
   try {
-    if (existingPhase === "tests_passed" || existingPhase === "committing" || existingPhase === "committed" || existingPhase === "pushing") {
-      await commitAndPush(config, job, state, journal);
+    if (jobs.some((job) => ["tests_passed", "committing", "committed", "pushing"].includes(job.phase))) {
+      await commitAndPush(config, jobs, state, journal);
     }
-    job.phase = "opening_pr";
-    await journal.record(state, "reporter.pr.lookup.started", { jobId: job.id, branch: job.branch });
-    const url = await openPullRequest(config, job, state, journal);
-    job.pullRequestUrl = url;
-    job.phase = "pr_open";
-    job.status = "pr_open";
-    await journal.record(state, "reporter.pr.open", { jobId: job.id, packageName: job.packageName, pullRequestUrl: url });
+    for (const job of jobs) job.phase = "opening_pr";
+    await journal.record(state, "reporter.pr.lookup.started", { jobIds, packages, branch: primary.branch });
+    const url = await openPullRequest(config, jobs, state, journal);
+    for (const job of jobs) {
+      job.pullRequestUrl = url;
+      job.phase = "pr_open";
+      job.status = "pr_open";
+      delete job.error;
+    }
+    await journal.record(state, "reporter.pr.open", { jobIds, packages, branch: primary.branch, pullRequestUrl: url });
   } catch (error) {
-    job.error = error instanceof Error ? error.message : String(error);
-    await journal.record(state, "reporter.pr.failed", { jobId: job.id, reason: job.error });
+    const reason = error instanceof Error ? error.message : String(error);
+    for (const job of jobs) job.error = reason;
+    await journal.record(state, "reporter.pr.failed", { jobIds, packages, branch: primary.branch, reason });
     throw error;
   }
 }
@@ -153,7 +174,7 @@ export async function reportJob(
 function reportText(state: ProgressState, date: string): string {
   const opened = state.jobs.filter((job) => job.status === "pr_open");
   const skipped = state.jobs.filter((job) => job.status === "skipped");
-  const queued = state.jobs.filter((job) => job.status === "queued" || job.status === "working" || job.status === "updated");
+  const queued = state.jobs.filter((job) => job.status === "queued" || job.status === "retry_later" || job.status === "working" || job.status === "updated");
   const lines = [
     `# dependency-night-watch morning report — ${date}`,
     "",
